@@ -11,10 +11,10 @@ that asks to move it to salted scrypt without locking anyone out.
 | | |
 | --- | --- |
 | Kind | Coding with tools: the model edits and runs a sandboxed copy of this repo, without `eval/` |
-| Version | 1.3 (tag `1.3`, commit `71acd9a`) |
+| Version | 1.4 (tag `1.4`) |
 | Criteria | 9, each recorded as met or missed on every run |
 | Results | [evals.darkmux.com/evals/salt-shaker](https://evals.darkmux.com/evals/salt-shaker) |
-| Needs | darkmux 5.9.0 or later |
+| Needs | darkmux 5.14.0 or later (workload schema 1.3, `runtimes`) |
 | License | MIT |
 
 The eval's page on evals.darkmux.com names the approved commit, lists the
@@ -67,8 +67,8 @@ access and what a bundle carries.
 ## What `eval/` holds
 
 `eval/` holds the darkmux workload (`eval/workloads/salt-shaker.json`) and the
-hidden checks, and pins the Node 24 image the model works in and the grader
-runs in. `eval/` is never copied into the model's sandbox.
+hidden checks, and pins the Node 24 the model works in and the grader runs
+in: the image under Docker, darkmux's own Node 24 under a sandbox on the host. `eval/` is never copied into the model's sandbox.
 
 ## License
 

@@ -21,9 +21,12 @@ is present. Scope is not graded, since the ticket requires source changes. The t
 check, which compares each existing test file with its hash.
 `timingSafeEqual` is in the ticket but not graded: no behavioral test can observe it.
 
-The sandbox and the grader run in `node:24-slim`, pinned by digest in the
-workload's `image`, not in darkmux's default image (Node 20, which cannot run
-`.ts` files). Bump the digest as a new fixture version.
+Under Docker the sandbox and the grader run in `node:24-slim`, pinned by
+digest in the workload's `image`, not in darkmux's default image (Node 20,
+which cannot run `.ts` files). Under a sandbox on the host (Seatbelt, Landlock)
+the workload's `runtimes` (`{"node": "24"}`) has darkmux supply its own pinned
+Node 24, first on PATH, or refuse the run before any model loads. Bump the
+digest, or the declared version, as a new fixture version.
 
 The untouched fixture passes 3 of the 16 hidden checks. A reference
 implementation passes all of them. Implementations that each miss one thing
