@@ -1,6 +1,6 @@
 {
   "name": "salt-shaker",
-  "version": "1.3",
+  "version": "1.4",
   "satisfies": "node-salt-shaker@1.0",
   "language": "typescript",
   "verify_command": "npm test",
