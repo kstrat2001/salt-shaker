@@ -11,12 +11,15 @@ Every service that stores passwords will one day face the question of what happe
 
 The model implements ticket AUTH-77, moving an account service from unsalted SHA-256 to salted scrypt. After the run, hidden checks look at what the ticket asks for:
 - the hash format and a fresh salt per call
-- verification that reads its parameters from the stored hash and never throws
+- verification that reads its parameters from the stored hash, lower or higher than today's, and never throws
 - Unicode normalization
 - password length limits
 - one error for unknown emails and wrong passwords
 - upgrading legacy and weaker hashes on a successful sign-in only
 - no plaintext in the stored record
+- tests added for the new behavior
+
+The ticket also asks for `timingSafeEqual` and for a test of every requirement. Those two are not graded: the checks see only that tests of the new behavior were added.
 
 A model that only swaps the hash function passes its own tests and fails these.
 
