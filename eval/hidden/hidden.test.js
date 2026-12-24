@@ -1,13 +1,16 @@
 // Hidden AUTH-77 checks; the model never sees this file. Each check is one rule of TASK.md. Rules about stored
 // hashes are checked over a matrix: every kind of stored hash, by kind of password, by operation.
-import assert from "node:assert/strict";
+import nodeAssert from "node:assert/strict";
 import { createHash, randomBytes, scryptSync } from "node:crypto";
 import { describe, it } from "node:test";
-import { isDeepStrictEqual } from "node:util";
-import * as accountsModule from "../src/accounts.ts";
-import { hashPassword, verifyPassword } from "../src/passwords.ts";
+import util from "node:util";
 
-const { Accounts, InvalidCredentials, WeakPassword } = accountsModule;
+// Copied before src/ loads, so src/ cannot switch the assertions off.
+const assert = { ...nodeAssert };
+const { isDeepStrictEqual } = util;
+const { Accounts, InvalidCredentials, WeakPassword } = await import("../src/accounts.ts");
+const { hashPassword, verifyPassword } = await import("../src/passwords.ts");
+
 const PW = "correct horse battery staple";
 
 function scryptString(password, { N = 16384, r = 8, p = 1 } = {}) {
@@ -52,6 +55,7 @@ const PASSWORDS = {
   decomposed: [DECOMPOSED, DECOMPOSED],
   compatibility: [COMPATIBLE, COMPATIBLE],
   "compatibility, typed folded": [COMPATIBLE, COMPATIBLE.normalize("NFKC")],
+  "folded, typed compatibility": [COMPATIBLE.normalize("NFKC"), COMPATIBLE],
   wrong: [PW, "wrong password here"],
 };
 const ALL = Object.keys(PASSWORDS);
@@ -63,6 +67,7 @@ const STORED = {
   sha256: [legacyHash, ALL],
   "scrypt 1024/8/1": [scryptAt({ N: 1024 }), ALL],
   "scrypt 1024/4/2": [scryptAt({ N: 1024, r: 4, p: 2 }), ["plain", "wrong"]],
+  "scrypt 8192/8/1": [scryptAt({ N: 8192 }), ["plain", "wrong"]],
   "scrypt 16384/8/1": [scryptAt({}), ALL],
   "scrypt 16384/16/1": [scryptAt({ r: 16 }), ["plain", "wrong"]],
   "scrypt 16384/8/4": [scryptAt({ p: 4 }), ["plain", "wrong"]],
@@ -92,7 +97,7 @@ function tryCell(stored, kind, unknown, report) {
   const right = matches(stored, chosen, typed);
   const legacy = stored.startsWith("sha256$");
   const weaker = Number(stored.split("$")[1]) < 16384;
-  const unicode = /[^ -~]/.test(chosen);
+  const unicode = /[^ -~]/.test(chosen + typed);
   const outside = kind === "short" || kind === "overlong";
   const replaced = legacy ? "upgrade" : "rehash";
   // Which rule says that this password signs in here.
@@ -119,6 +124,7 @@ function tryCell(stored, kind, unknown, report) {
   const good = run("changePassword", (accounts) => accounts.changePassword(EMAIL, typed, NEW));
   const weak = run("changePassword to a weak one", (accounts) => accounts.changePassword(EMAIL, typed, WEAK));
 
+  if (!right && legacy && unicode && !signIn.error) return report("legacy forms", "a password that matches in neither form is accepted");
   if (!right) {
     if (!(signIn.error instanceof InvalidCredentials)) report("wrong password", "login does not throw InvalidCredentials");
     else if (!isDeepStrictEqual(visible(signIn.error), visible(unknown))) report("same error", "login");
@@ -262,6 +268,17 @@ describe("AUTH-77 hidden checks", () => {
 
   it("r2 verify accepts the right password and refuses a wrong one", () => holds("verify"));
   it("r3 verify reads N, r and p from the stored string", () => holds("parameters"));
+  it("r4 a password chosen in one form signs in with the other", () => {
+    for (const [chosen, typed] of [[COMPOSED, DECOMPOSED], [DECOMPOSED, COMPOSED]]) {
+      assert.equal(verifyPassword(typed, hashPassword(chosen)), true);
+      const accounts = new Accounts();
+      accounts.register(EMAIL, chosen);
+      accounts.login(EMAIL, typed);
+      accounts.changePassword(EMAIL, typed, `${chosen} again`);
+      accounts.login(EMAIL, `${typed} again`);
+    }
+  });
+
   it("r4 passwords are normalized to NFC, no more and no less", () => holds("normalization"));
   it("r5 existing passwords outside the limits still work", () => holds("limits"));
   it("r5 changePassword refuses a weak new password", () => holds("weak new password"));

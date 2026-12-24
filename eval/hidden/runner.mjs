@@ -1,5 +1,5 @@
 // Runs the hidden checks and the result's own tests, and writes one JUnit report. The hidden checks run
-// first, in a copy that holds none of the result's tests, and this process alone writes the report.
+// first, in a copy that holds none of the result's tests. Then this process writes the report.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";

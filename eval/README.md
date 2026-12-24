@@ -37,9 +37,9 @@ the prompt text it checks. A run passes when all of these hold:
 - the existing test files are unchanged
 
 `hidden/runner.mjs` does this. It runs the hidden checks first, in a copy without any of
-the result's tests, then the result's own tests, and writes the one report itself. So a
-test cannot stand in for a hidden check or change its result, and a hidden check that did
-not run is a failed one. A result that leaves `src/` as it was fails every hidden check
+the result's tests, then the result's own tests, and then writes the report. So a test
+with a hidden check's name does not count as one, and a hidden check that did not run is a
+failed one. A result that leaves `src/` as it was fails every hidden check
 without running them. The code in `src/` does run in the hidden checks' own process: that is
 what they test.
 
@@ -47,13 +47,18 @@ The grader runs the suite command in a copy of the result, where this folder doe
 exist, so `build_workload.py` embeds the runner, the hidden checks and the original source
 in the command. After editing `TASK.md` or `hidden/`, run `python3 eval/build_workload.py`.
 
-Rules about stored hashes are checked over a matrix. There are 8 kinds of stored hash: SHA-256
+Rules about stored hashes are checked over a matrix. There are 9 kinds of stored hash: SHA-256
 of the password as typed at sign-up, and scrypt with N from 1024 to 65536, r of 4, 8
-and 16, and p of 1, 2 and 4. There are 9 kinds of password: plain, too short, too long, composed,
+and 16, and p of 1, 2 and 4. There are 10 kinds of password: plain, too short, too long, composed,
 decomposed, composed but typed decomposed, with characters that only NFKC folds, the same
-typed folded, and wrong. Slow hashes get fewer passwords, which leaves 39 cells. In each one the
+typed folded, the reverse, and wrong. Slow hashes get fewer passwords, which leaves 44 cells. In each one the
 check verifies, signs in twice, changes the password, and tries a new password that is too
 weak. What should happen is worked out from the ticket's rules, not from a reference answer.
+
+**Limits.** A test that leaves a process behind, or kills the runner after writing a report
+of its own, can still forge the report, and with it which criteria count as met. The run
+still fails, because the exit code is not in the report. Code in `src/` could send Node's test
+runner made-up results for the hidden checks.
 
 **Not graded:** the use of `timingSafeEqual`, though the ticket names it (only a test that
 mocks `node:crypto` can observe it); whether every requirement has a test of its own, though

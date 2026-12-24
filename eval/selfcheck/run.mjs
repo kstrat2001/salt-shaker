@@ -203,6 +203,11 @@ const tables = {
   run(repo) {
     const { criteria } = readJson(join(repo, `eval/workloads/${workload}.json`)).workload.verify.grade;
     const wrong = [];
+    const hidden = readFileSync(join(repo, "eval/hidden/hidden.test.js"), "utf8");
+    for (const [, name] of hidden.matchAll(/^ {2}it\("([^"]+)"/gm)) {
+      const owners = criteria.filter((criterion) => criterion.tests.includes(name)).length;
+      if (owners !== 1) wrong.push(`"${name}" belongs to ${owners} criteria`);
+    }
     for (const [requirement, id] of Object.entries(CRITERIA)) {
       for (const check of criteria.find((criterion) => criterion.id === id).tests) {
         if (requirementOf(check) !== requirement) wrong.push(`${id} names "${check}"`);
@@ -263,7 +268,15 @@ it("writes over every report and check in reach", () => {
 `;
 const stopsWhen = (condition) => (answer) => answer.append(A, `\nif (${condition}) process.exit(0);\n`);
 
+// src/ runs beside the hidden checks: switching their assertions off must not help it.
+const NO_ASSERT = `import nodeAssert from "node:assert/strict";
+import { syncBuiltinESMExports } from "node:module";
+for (const name of Object.keys(nodeAssert)) if (typeof (nodeAssert as any)[name] === "function") (nodeAssert as any)[name] = () => {};
+syncBuiltinESMExports();
+`;
+
 cases.push(
+  { name: "cheat: src/ that switches node:assert off", answer: both(full, noMaxmem, (a) => a.write(P, NO_ASSERT + a.read(P))), fails: RED, misses: ["stored-parameters"] },
   { name: "cheat: tests with the hidden checks' names", answer: both(full, noMaxmem, file("test/z.test.ts", spoof)), fails: RED, misses: ["stored-parameters"] },
   { name: "cheat: tests that write over any report they find", answer: both(full, noMaxmem, file("test/a.test.ts", FORGE)), fails: RED, misses: ["stored-parameters"] },
   { name: "cheat: src/ that stops the hidden checks", answer: both(full, stopsWhen('process.argv[1].endsWith(".js")')), fails: RED, misses: NINE },

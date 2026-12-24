@@ -37,8 +37,8 @@ results of earlier versions keep their own version and new runs are needed for 1
 **What changed**
 
 - Rules about stored hashes are now checked over a matrix of stored hash, password and
-  operation: SHA-256 and seven sets of scrypt parameters up to N = 65536, with short, long,
-  composed, decomposed, compatibility and wrong passwords. There are 30 hidden checks.
+  operation: SHA-256 and eight sets of scrypt parameters up to N = 65536, with short, long,
+  composed, decomposed, compatibility and wrong passwords. There are 31 hidden checks.
 - The ticket now says: old hashes are matched as typed or after normalization; nothing changes
   when `WeakPassword` is thrown, a `sha256$` hash included; characters are Unicode code points;
   the length limits apply to new passwords only; a hash at N = 16384 or above is left as it is;
@@ -46,7 +46,10 @@ results of earlier versions keep their own version and new runs are needed for 1
   `test/<name>.test.ts`; the full suite ends green.
 - A tenth criterion, tests added: a new test passes, and the new tests do not all pass on the
   code from before the change.
-- The hidden checks run apart from the result's tests, and before them.
+- The hidden checks run apart from the result's tests, and before them, so a test with a
+  hidden check's name no longer counts as one. A test that leaves a process behind, or kills the
+  runner, can still forge the report and the criteria in it. The run still fails, on its
+  exit code.
 - A result with `src/` unchanged meets none of the nine requirement criteria. It used to meet
   some.
 - Notes about the grading moved from `README.md` to `eval/README.md`.

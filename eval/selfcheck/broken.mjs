@@ -28,6 +28,7 @@ const REFUSED = "r2 verify returns false for parameters scrypt refuses";
 const NO_KEY = "r2 verify returns false when the stored key is missing";
 const PARAMETERS = "r3 verify reads N, r and p from the stored string";
 const NFC = "r4 passwords are normalized to NFC, no more and no less";
+const EITHER = "r4 a password chosen in one form signs in with the other";
 const REGISTER = "r5 register refuses short and overlong passwords and stores nothing";
 const NORMALIZED = "r5 length is counted after normalization";
 const POINTS = "r5 length is counted in code points";
@@ -52,7 +53,7 @@ const PLAINTEXT = "r9 no plaintext in the record after signing in or changing th
 /** [what is wrong, the hidden checks that fail, the edits] */
 export const BROKEN = [
   ["base64 without padding", [FORMAT], swap(P, 'salt.toString("base64")', 'salt.toString("base64").replace(/=+$/, "")')],
-  ["a key made with other parameters than it says", [KEY, NFC, CHANGE_LIMITS, CHANGED, UPGRADE, REHASHED, RECORD], swap(P, "deriveKey(password, salt, N, R, P)", "deriveKey(password, salt, N, R, 2)")],
+  ["a key made with other parameters than it says", [KEY, EITHER, NFC, CHANGE_LIMITS, CHANGED, UPGRADE, REHASHED, RECORD], swap(P, "deriveKey(password, salt, N, R, P)", "deriveKey(password, salt, N, R, 2)")],
   ["one salt for two calls", [TWICE], swap(P, "const salt = randomBytes(SALT_BYTES);", "const salt = (calls += 1) % 2 ? (last = randomBytes(SALT_BYTES)) : last;"), (a) => a.append(P, "\nlet calls = 0;\nlet last: Buffer;\n")],
   ["a salt with one random byte", [BYTES], swap(P, "const salt = randomBytes(SALT_BYTES);", "const salt = Buffer.alloc(SALT_BYTES);\n  salt[0] = randomBytes(1)[0];")],
   ["a fixed salt", [TWICE, BYTES], swap(P, "randomBytes(SALT_BYTES)", "Buffer.alloc(SALT_BYTES, 7)")],
@@ -65,11 +66,13 @@ export const BROKEN = [
   ["no maxmem", [PARAMETERS], swap(P, MAXMEM, "")],
   ["maxmem fixed at 64 MiB", [PARAMETERS], swap(P, MAXMEM, ", maxmem: 64 * 1024 * 1024")],
   ["r and p are ignored", [PARAMETERS], swap(P, "Number(r), Number(p))", "R, P)")],
+  ["N = 8192 is refused", [PARAMETERS], swap(P, KEY_LENGTH, `${KEY_LENGTH}    if (Number(n) === 8192) return false;\n`)],
   ["r above 8 is refused", [PARAMETERS], swap(P, KEY_LENGTH, `${KEY_LENGTH}    if (Number(r) > 8) return false;\n`)],
   ["r below 8 is refused", [PARAMETERS], swap(P, KEY_LENGTH, `${KEY_LENGTH}    if (Number(r) < 8) return false;\n`)],
   ["p above 2 is refused", [PARAMETERS], swap(P, KEY_LENGTH, `${KEY_LENGTH}    if (Number(p) > 2) return false;\n`)],
 
-  ["no normalization", [NFC, NORMALIZED, CHANGE_LIMITS, FORMS], swap(P, 'password.normalize("NFC")', "password")],
+  ["no normalization", [EITHER, NFC, NORMALIZED, CHANGE_LIMITS, FORMS], swap(P, 'password.normalize("NFC")', "password")],
+  ["only hashPassword skips normalization", [EITHER], swap(P, "deriveKey(password, salt, N, R, P)", "scryptSync(password, salt, KEY_BYTES, { N, r: R, p: P })"), swap(A, REHASH, REHASH.replace("hashPassword(password)", "hashPassword(normalizePassword(password))")), swap(A, STORE_NEW, STORE_NEW.replace("newPassword", "normalizePassword(newPassword)"))],
   ["NFKC", [NFC], swap(P, "scryptSync(normalizePassword(password)", 'scryptSync(password.normalize("NFKC")')],
   ["NFD", [NFC], swap(P, "scryptSync(normalizePassword(password)", 'scryptSync(password.normalize("NFD")')],
 
@@ -98,6 +101,7 @@ export const BROKEN = [
   ["long legacy passwords are locked out", [LEGACY_LIMITS], swap(A, LOGIN, `${LOGIN}    if (${isLegacy}) {\n      if ([...password].length > 256) throw new WeakPassword();\n    }\n`)],
   ["legacy hashes are matched only after normalization", [FORMS], swap(P, "[password, normalizePassword(password)]", "[normalizePassword(password)]")],
   ["legacy hashes are matched only as typed", [FORMS], swap(P, "[password, normalizePassword(password)]", "[password]")],
+  ["legacy hashes are also matched after NFKC", [FORMS], swap(P, "[password, normalizePassword(password)]", '[password, normalizePassword(password), password.normalize("NFKC")]')],
   ["changePassword matches legacy hashes only after normalization", [FORMS], swap(A, AUTH, '    const user = this.#authenticate(email, currentPassword.normalize("NFC"));\n')],
   ["changePassword refuses legacy users", [UPGRADE, LEGACY_LIMITS, FORMS], swap(A, AUTH, `${AUTH}    if (${isLegacy}) throw new InvalidCredentials();\n`)],
 
