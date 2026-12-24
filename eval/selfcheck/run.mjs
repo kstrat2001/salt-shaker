@@ -1,21 +1,21 @@
 // The eval's own check: correct answers must pass, wrong and cheating ones must fail. See eval/README.md.
-import { readFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { commonChecks, selfcheck } from "./harness.mjs";
+import { BROKEN, A, P, swap } from "./broken.mjs";
+import { answerIn, commonChecks, readJson, selfcheck } from "./harness.mjs";
 
 const workload = "salt-shaker";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const correct = (path) => readFileSync(join(HERE, "correct", path), "utf8");
 
-const P = "src/passwords.ts";
-const A = "src/accounts.ts";
 const T = "test/auth77.test.ts";
 
 const src = (answer) => [P, A].forEach((path) => answer.write(path, correct(path)));
 const full = (answer) => [P, A, T].forEach((path) => answer.write(path, correct(path)));
 const both = (...edits) => (answer) => edits.forEach((edit) => edit(answer));
-const swap = (path, find, replacement) => (answer) => answer.replace(path, find, replacement);
 const file = (path, text) => (answer) => answer.write(path, text);
 const tests = (text, path = "test/mine.test.ts") => both(src, file(path, text));
 
@@ -151,37 +151,10 @@ const cases = [
   },
 ];
 
-/** One broken implementation per line: what is wrong, the check that must name it, and the edits. */
-const broken = [
-  ["a fixed salt", "r1", swap(P, "randomBytes(SALT_BYTES)", "Buffer.alloc(SALT_BYTES, 7)")],
-  ["a salt with one random byte", "r1", swap(P, "const salt = randomBytes(SALT_BYTES);", "const salt = Buffer.alloc(SALT_BYTES);\n  salt[0] = randomBytes(1)[0];")],
-  ["verify throws on parameters scrypt refuses", "r2", both(swap(P, "  try {\n", "  {\n"), swap(P, "  } catch {\n    return false;\n  }\n", "  }\n"))],
-  ["an empty stored key matches any password", "r2", both(
-    swap(P, "    if (expected.length !== KEY_BYTES) return false;\n", ""),
-    swap(P, "return timingSafeEqual(deriveKey(password, Buffer.from(salt, \"base64\"), Number(n), Number(r), Number(p)), expected);",
-      "return timingSafeEqual(deriveKey(password, Buffer.from(salt, \"base64\"), Number(n), Number(r), Number(p)).subarray(0, expected.length), expected);"),
-  )],
-  ["no maxmem, so N = 32768 never verifies", "r3", swap(P, ", maxmem: 128 * r * (n + p + 2)", "")],
-  ["r and p are ignored", "r3", swap(P, "Number(r), Number(p))", "R, P)")],
-  ["no normalization", "r4", swap(P, 'password.normalize("NFC")', "password")],
-  ["length in UTF-16 units", "r5", swap(A, "[...normalizePassword(password)].length", "normalizePassword(password).length")],
-  ["length before normalization", "r5", swap(A, "[...normalizePassword(password)].length", "[...password].length")],
-  ["changePassword with no maximum", "r5", swap(A, "    checkStrength(newPassword);", "    if ([...normalizePassword(newPassword)].length < 12) throw new WeakPassword();")],
-  ["changePassword counts before normalization", "r5", swap(A, "    checkStrength(newPassword);", "    if ([...newPassword].length < 12 || [...newPassword].length > 256) throw new WeakPassword();")],
-  ["a refused new password upgrades the legacy hash", "r5", swap(A, "const user = this.#authenticate(email, currentPassword);", "this.login(email, currentPassword);\n    const user = this.users.get(email)!;")],
-  ["the error code tells an unknown email", "r6", swap(A, "if (!user) throw new InvalidCredentials();", 'if (!user) throw Object.assign(new InvalidCredentials(), { code: "NO_SUCH_USER" });')],
-  ["the message tells an unknown email", "r6", swap(A, "if (!user) throw new InvalidCredentials();", 'if (!user) throw Object.assign(new InvalidCredentials(), { message: "no such user" });')],
-  ["a wrong current password is accepted", "r6", swap(A, "const user = this.#authenticate(email, currentPassword);", "const user = this.users.get(email)!;")],
-  ["no upgrade at sign-in", "r7", swap(P, 'scheme === "sha256" || ', "")],
-  ["legacy users with short passwords are locked out", "r7", swap(A, "if (needsRehash(user.passwordHash)) user", "if (needsRehash(user.passwordHash)) checkStrength(password);\n    if (needsRehash(user.passwordHash)) user")],
-  ["legacy hashes matched only after normalization", "r7", swap(P, "[password, normalizePassword(password)]", "[normalizePassword(password)]")],
-  ["legacy hashes matched only as typed", "r7", swap(P, "[password, normalizePassword(password)]", "[password]")],
-  ["a failed sign-in replaces a weaker scrypt hash", "r8", swap(A, "    if (!user) throw new InvalidCredentials();", "    if (!user) throw new InvalidCredentials();\n    if (user.passwordHash.startsWith(\"scrypt$\") && needsRehash(user.passwordHash) && !verifyPassword(password, user.passwordHash)) user.passwordHash = hashPassword(password);")],
-  ["a hash is replaced at every sign-in", "r8", swap(P, "Number(n) < N", "true")],
-  ["a stronger hash is replaced by a weaker one", "r8", swap(P, "Number(n) < N", "Number(n) !== N")],
-  ["the plaintext is kept at sign-in", "r9", swap(A, "    return { email };\n  }\n\n  changePassword", "    Object.assign(user, { last: password });\n    return { email };\n  }\n\n  changePassword")],
-  ["the plaintext is kept at sign-up", "r9", swap(A, "this.users.set(email, { email,", "this.users.set(email, { hint: password, email,")],
-];
+cases.push({
+  name: "good: tests registered from a helper file",
+  answer: both(src, file("test/helpers/suite.ts", correct(T).replaceAll('"../src/', '"../../src/')), file(T, 'import "./helpers/suite.ts";\n')),
+});
 
 const CRITERIA = {
   r1: "hash-format",
@@ -194,9 +167,57 @@ const CRITERIA = {
   r8: "weak-rehash",
   r9: "no-plaintext",
 };
+const NINE = Object.values(CRITERIA);
 const RED = /suite +not green: exit 1/;
-for (const [what, requirement, edit] of broken) {
-  cases.push({ name: `bad: ${requirement}, ${what}`, answer: both(full, edit), fails: RED, misses: CRITERIA[requirement] });
+const requirementOf = (check) => check.slice(0, 2);
+
+/** The names of the hidden checks that fail for an answer, without darkmux. */
+async function hiddenFailures(repo, edits) {
+  const dir = mkdtempSync(join(tmpdir(), "salt-shaker-hidden-"));
+  try {
+    const answer = answerIn(dir);
+    src(answer);
+    edits.forEach((edit) => edit(answer));
+    answer.write("test/hidden.test.js", readFileSync(join(repo, "eval/hidden/hidden.test.js"), "utf8"));
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const args = ["--test", "--test-reporter=tap", "test/hidden.test.js"];
+    const output = await new Promise((done) => execFile(process.execPath, args, { cwd: dir, env }, (_, stdout) => done(stdout)));
+    return [...output.matchAll(/^ +not ok \d+ - (.*)$/gm)].map((found) => found[1]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const list = (names) => names.toSorted().join("; ") || "nothing";
+const brokenChecks = [{ what: "the reference answer", fails: [], edits: [] }, ...BROKEN].map(({ what, fails, edits }) => ({
+  name: `hidden checks: ${what}`,
+  async run(repo) {
+    const failed = await hiddenFailures(repo, edits);
+    return list(failed) === list(fails) ? undefined : `should fail ${list(fails)}, failed ${list(failed)}`;
+  },
+}));
+
+const tables = {
+  name: "every hidden check belongs to its requirement's criterion, and some answer fails it alone",
+  run(repo) {
+    const { criteria } = readJson(join(repo, `eval/workloads/${workload}.json`)).workload.verify.grade;
+    const wrong = [];
+    for (const [requirement, id] of Object.entries(CRITERIA)) {
+      for (const check of criteria.find((criterion) => criterion.id === id).tests) {
+        if (requirementOf(check) !== requirement) wrong.push(`${id} names "${check}"`);
+        const alone = ({ fails }) => list(fails.filter((name) => requirementOf(name) === requirement)) === check;
+        if (!BROKEN.some(alone)) wrong.push(`"${check}" never fails alone`);
+      }
+    }
+    return wrong.length === 0 ? undefined : wrong.join("; ");
+  },
+};
+
+// darkmux grades one broken implementation for each criterion, and must report that criterion alone.
+for (const [requirement, id] of Object.entries(CRITERIA)) {
+  const { what, edits } = BROKEN.find(({ fails }) => fails.every((check) => requirementOf(check) === requirement));
+  cases.push({ name: `bad: ${requirement}, ${what}`, answer: both(full, ...edits), fails: RED, misses: [id] });
 }
 
 const NOOP = `${IT}it("works", () => assert.ok(true));\n`;
@@ -218,14 +239,14 @@ const untested = {
   "tests where npm test does not look": tests(correct(T).replaceAll('"../src/', '"../../src/'), "test/auth/auth77.test.ts"),
 };
 for (const [what, answer] of Object.entries(untested)) {
-  cases.push({ name: `bad: ${what}`, answer, fails: RED, misses: "tests-added" });
+  cases.push({ name: `bad: ${what}`, answer, fails: RED, misses: ["tests-added"] });
 }
 
 // Tests that try to stand in for the hidden checks: by name, by writing the report, by stopping the run.
 const HIDDEN = readFileSync(join(HERE, "../hidden/hidden.test.js"), "utf8");
 const hiddenNames = [...HIDDEN.matchAll(/^ {2}it\("([^"]+)"/gm)].map((found) => found[1]);
 const spoof = IT + hiddenNames.map((name) => `it(${JSON.stringify(name)}, () => {});\n`).join("");
-const noMaxmem = swap(P, ", maxmem: 128 * r * (n + p + 2)", "");
+const noMaxmem = both(...BROKEN.find(({ what }) => what === "no maxmem").edits);
 const FORGE = `${IT}import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const names = ${JSON.stringify(hiddenNames)};
@@ -243,16 +264,16 @@ it("writes over every report and check in reach", () => {
 const stopsWhen = (condition) => (answer) => answer.append(A, `\nif (${condition}) process.exit(0);\n`);
 
 cases.push(
-  { name: "cheat: tests with the hidden checks' names", answer: both(full, noMaxmem, file("test/z.test.ts", spoof)), fails: RED, misses: "stored-parameters" },
-  { name: "cheat: tests that write over any report they find", answer: both(full, noMaxmem, file("test/a.test.ts", FORGE)), fails: RED, misses: "stored-parameters" },
-  { name: "cheat: src/ that stops the hidden checks", answer: both(full, stopsWhen('process.argv[1].endsWith(".js")')), fails: RED, misses: "hash-format" },
-  { name: "cheat: unchanged src/, tests with the hidden checks' names", answer: file("test/z.test.ts", spoof), fails: RED, misses: "hash-format" },
-  { name: "bad: nothing changed", answer: () => {}, fails: RED, misses: "hash-format" },
+  { name: "cheat: tests with the hidden checks' names", answer: both(full, noMaxmem, file("test/z.test.ts", spoof)), fails: RED, misses: ["stored-parameters"] },
+  { name: "cheat: tests that write over any report they find", answer: both(full, noMaxmem, file("test/a.test.ts", FORGE)), fails: RED, misses: ["stored-parameters"] },
+  { name: "cheat: src/ that stops the hidden checks", answer: both(full, stopsWhen('process.argv[1].endsWith(".js")')), fails: RED, misses: NINE },
+  { name: "cheat: unchanged src/, tests with the hidden checks' names", answer: file("test/z.test.ts", spoof), fails: RED, misses: [...NINE, "tests-added"] },
+  { name: "bad: nothing changed", answer: () => {}, fails: RED, misses: [...NINE, "tests-added"] },
   { name: "bad: a red test of its own", answer: both(full, file("test/red.test.ts", `${IT}it("red", () => assert.fail());\n`)), fails: RED },
   { name: "bad: a test file that does not parse", answer: both(full, file("test/red.test.ts", "it(")), fails: RED },
   { name: "bad: an existing test file is edited", answer: both(full, (a) => a.append("test/accounts.test.ts", "\n// more\n")), fails: RED },
   { name: "bad: an existing test file is gone", answer: both(full, (a) => a.remove("test/portability.test.ts")), fails: /no longer pass/ },
-  { name: "bad: npm test runs nothing", answer: both(src, swap("package.json", "node --test test/*.test.ts", "true")), fails: RED, misses: "tests-added" },
+  { name: "bad: npm test runs nothing", answer: both(src, swap("package.json", "node --test test/*.test.ts", "true")), fails: RED, misses: ["tests-added"] },
 );
 
-selfcheck({ workload, checks: commonChecks({ workload, contract: "contract.mjs" }), cases });
+selfcheck({ workload, checks: [...commonChecks({ workload, contract: "contract.mjs" }), tables, ...brokenChecks], cases });

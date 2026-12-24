@@ -17,7 +17,8 @@ results of earlier versions keep their own version and new runs are needed for 1
   [hwwjE2Z7d1IP](https://evals.darkmux.com/runs/hwwjE2Z7d1IP) and
   [4Q_pAJpKfflm](https://evals.darkmux.com/runs/4Q_pAJpKfflm) (Qwen3.8-27B) and
   [fS4nc1yF-YKa](https://evals.darkmux.com/runs/fS4nc1yF-YKa) (Qwen3.6-35B-A3B). By the ticket
-  they should have failed.
+  they should have failed. A fixed `maxmem` fails the same way at a higher N, r or p, so other
+  published runs may be affected too.
 - *A result with no tests passed (wrongly passed).* The hidden checks counted as added tests.
   Every passed run we have did add tests.
 - *Other broken implementations passed (wrongly passed):* no maximum length in
@@ -35,8 +36,9 @@ results of earlier versions keep their own version and new runs are needed for 1
 
 **What changed**
 
-- 13 new hidden checks, for a hash at N = 32768 and for each broken implementation above. There
-  are 29.
+- Rules about stored hashes are now checked over a matrix of stored hash, password and
+  operation: SHA-256 and seven sets of scrypt parameters up to N = 65536, with short, long,
+  composed, decomposed, compatibility and wrong passwords. There are 30 hidden checks.
 - The ticket now says: old hashes are matched as typed or after normalization; nothing changes
   when `WeakPassword` is thrown, a `sha256$` hash included; characters are Unicode code points;
   the length limits apply to new passwords only; a hash at N = 16384 or above is left as it is;

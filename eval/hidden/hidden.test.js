@@ -1,7 +1,9 @@
-// Hidden AUTH-77 checks. One test per ticket requirement clause; the model never sees this file.
+// Hidden AUTH-77 checks; the model never sees this file. Each check is one rule of TASK.md. Rules about stored
+// hashes are checked over a matrix: every kind of stored hash, by kind of password, by operation.
 import assert from "node:assert/strict";
 import { createHash, randomBytes, scryptSync } from "node:crypto";
 import { describe, it } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import * as accountsModule from "../src/accounts.ts";
 import { hashPassword, verifyPassword } from "../src/passwords.ts";
 
@@ -16,18 +18,11 @@ function scryptString(password, { N = 16384, r = 8, p = 1 } = {}) {
 
 const legacyHash = (password) => `sha256$${createHash("sha256").update(password).digest("hex")}`;
 
-function accountsWith(passwordHash, email = "a@example.com") {
-  const accounts = new Accounts();
-  accounts.importRecord({ email, passwordHash });
-  return accounts;
-}
-
-const hashOf = (accounts, email = "a@example.com") => accounts.record(email).passwordHash;
-
 // Everything a caller can read from an error, apart from where it was thrown.
 function visible(err) {
+  if (!(err instanceof Error)) return { thrown: String(err) };
   const own = Object.getOwnPropertyNames(err).filter((key) => key !== "stack").sort();
-  return { name: err.name, text: String(err), own: own.map((key) => [key, String(err[key])]) };
+  return { class: err.constructor, name: err.name, text: String(err), own: own.map((key) => [key, String(err[key])]) };
 }
 
 function caught(fn) {
@@ -39,13 +34,142 @@ function caught(fn) {
   return undefined;
 }
 
+const EMAIL = "a@example.com";
+const NEW = "a brand new passphrase";
+const WEAK = "too tiny";
+const COMPOSED = "caf\u00e9 au lait, s'il vous pla\u00eet";
+const DECOMPOSED = COMPOSED.normalize("NFD");
+// NFC keeps the ligature and the full-width letters; NFKC would fold them into plain ones.
+const COMPATIBLE = "\ufb01ne \uff43\uff4f\uff46\uff46\uff45\uff45 every day";
+
+/** What the user chose, and what is typed now. */
+const PASSWORDS = {
+  plain: [PW, PW],
+  short: ["a short 1", "a short 1"],
+  overlong: ["x".repeat(300), "x".repeat(300)],
+  composed: [COMPOSED, COMPOSED],
+  "composed, typed decomposed": [COMPOSED, DECOMPOSED],
+  decomposed: [DECOMPOSED, DECOMPOSED],
+  compatibility: [COMPATIBLE, COMPATIBLE],
+  "compatibility, typed folded": [COMPATIBLE, COMPATIBLE.normalize("NFKC")],
+  wrong: [PW, "wrong password here"],
+};
+const ALL = Object.keys(PASSWORDS);
+const SOME = ["plain", "short", "overlong", "wrong"];
+
+const scryptAt = (cost) => (password) => scryptString(password, cost);
+/** [how the hash was made, the passwords to try]. Few passwords where scrypt is slow. */
+const STORED = {
+  sha256: [legacyHash, ALL],
+  "scrypt 1024/8/1": [scryptAt({ N: 1024 }), ALL],
+  "scrypt 1024/4/2": [scryptAt({ N: 1024, r: 4, p: 2 }), ["plain", "wrong"]],
+  "scrypt 16384/8/1": [scryptAt({}), ALL],
+  "scrypt 16384/16/1": [scryptAt({ r: 16 }), ["plain", "wrong"]],
+  "scrypt 16384/8/4": [scryptAt({ p: 4 }), ["plain", "wrong"]],
+  "scrypt 32768/8/1": [scryptAt({ N: 32768 }), SOME],
+  "scrypt 65536/8/1": [scryptAt({ N: 65536 }), ["plain", "wrong"]],
+};
+
+/** TASK.md's rules 4 and 7: does what is typed match what is stored? */
+function matches(stored, chosen, typed) {
+  if (stored.startsWith("scrypt$")) return chosen.normalize("NFC") === typed.normalize("NFC");
+  return [typed, typed.normalize("NFC")].some((form) => legacyHash(form) === stored);
+}
+
+const isCurrent = (stored) => /^scrypt\$16384\$8\$1\$/.test(stored);
+
+/** Whether `stored` is a hash of `password` at the current parameters, checked without the code under test. */
+function isCurrentHash(stored, password) {
+  if (!isCurrent(stored)) return false;
+  const [salt, key] = stored.split("$").slice(4);
+  const expected = scryptSync(password.normalize("NFC"), Buffer.from(salt, "base64"), 64, { N: 16384, r: 8, p: 1 });
+  return key === expected.toString("base64");
+}
+
+/** Tries one cell: a stored hash, a password and every operation. `report(rule, problem)` takes what is wrong. */
+function tryCell(stored, kind, unknown, report) {
+  const [chosen, typed] = PASSWORDS[kind];
+  const right = matches(stored, chosen, typed);
+  const legacy = stored.startsWith("sha256$");
+  const weaker = Number(stored.split("$")[1]) < 16384;
+  const unicode = /[^ -~]/.test(chosen);
+  const outside = kind === "short" || kind === "overlong";
+  const replaced = legacy ? "upgrade" : "rehash";
+  // Which rule says that this password signs in here.
+  const accepts = legacy ? (unicode ? "legacy forms" : outside ? "legacy limits" : "upgrade") : outside ? "limits" : "parameters";
+
+  if (!legacy) {
+    const got = caught(() => assert.equal(verifyPassword(typed, stored), right));
+    // Signing in cannot be judged where verifying is already wrong.
+    if (got) return report(unicode ? "normalization" : isCurrent(stored) ? "verify" : "parameters", "verifyPassword");
+  }
+
+  const run = (operation, act) => {
+    const accounts = new Accounts();
+    accounts.importRecord({ email: EMAIL, passwordHash: stored });
+    const error = caught(() => act(accounts));
+    const text = JSON.stringify(accounts.record(EMAIL));
+    for (const secret of [typed, typed.normalize("NFC"), NEW, WEAK]) {
+      if (text.includes(JSON.stringify(secret).slice(1, -1))) report("plaintext", operation);
+    }
+    return { accounts, error, hash: accounts.record(EMAIL).passwordHash };
+  };
+
+  const signIn = run("login", (accounts) => accounts.login(EMAIL, typed));
+  const good = run("changePassword", (accounts) => accounts.changePassword(EMAIL, typed, NEW));
+  const weak = run("changePassword to a weak one", (accounts) => accounts.changePassword(EMAIL, typed, WEAK));
+
+  if (!right) {
+    if (!(signIn.error instanceof InvalidCredentials)) report("wrong password", "login does not throw InvalidCredentials");
+    else if (!isDeepStrictEqual(visible(signIn.error), visible(unknown))) report("same error", "login");
+    if (signIn.hash !== stored) report(legacy ? "failed upgrade" : "failed rehash", "a failed login changes the hash");
+    if (!(good.error instanceof InvalidCredentials)) report("wrong current password", "changePassword does not throw InvalidCredentials");
+    else if (good.hash !== stored || weak.hash !== stored) report("wrong current password", "changePassword changes the hash");
+    return;
+  }
+
+  if (signIn.error) report(accepts, `login throws ${signIn.error}`);
+  else if (legacy || weaker) {
+    if (!isCurrent(signIn.hash)) report(replaced, "login does not store a hash at the current parameters");
+    else if (!isCurrentHash(signIn.hash, typed)) report(unicode ? "normalization" : replaced, "login stores a hash of something else");
+  } else if (signIn.hash !== stored) report("kept", "login replaces the hash");
+  if (!signIn.error) {
+    const again = caught(() => signIn.accounts.login(EMAIL, typed));
+    if (again) report(unicode ? "normalization" : replaced, `a second login throws ${again}`);
+    else if (signIn.accounts.record(EMAIL).passwordHash !== signIn.hash) report("kept", "a second login replaces the hash");
+  }
+  if (good.error) report(accepts, `changePassword throws ${good.error}`);
+  else if (!isCurrentHash(good.hash, NEW)) report("change", "changePassword does not store a hash of the new password");
+  if (good.error) return;
+  if (!(weak.error instanceof WeakPassword)) report("weak new password", `a weak new password gives ${weak.error}`);
+  else if (weak.hash !== stored) report("refused change", "a refused new password changes the hash");
+}
+
+let problems;
+/** Fails when any cell of the matrix breaks `rule`. The matrix runs once. */
+function holds(rule) {
+  if (!problems) {
+    problems = [];
+    const unknown = caught(() => new Accounts().login(EMAIL, "wrong password here"));
+    for (const [name, [make, kinds]] of Object.entries(STORED)) {
+      for (const kind of kinds) {
+        const report = (broken, problem) => problems.push({ rule: broken, problem: `${name}, ${kind}: ${problem}` });
+        const error = caught(() => tryCell(make(PASSWORDS[kind][0]), kind, unknown, report));
+        if (error) report("any", error);
+      }
+    }
+  }
+  assert.deepEqual(problems.filter((one) => one.rule === rule || one.rule === "any").map((one) => one.problem), []);
+}
+
 describe("AUTH-77 hidden checks", () => {
   it("r1 hash has the scrypt format and parameters", () => {
     const parts = hashPassword(PW).split("$");
     assert.equal(parts.length, 6);
     assert.deepEqual(parts.slice(0, 4), ["scrypt", "16384", "8", "1"]);
-    assert.equal(Buffer.from(parts[4], "base64").length, 16);
-    assert.equal(Buffer.from(parts[5], "base64").length, 64);
+    // Standard base64 with padding: 24 characters for 16 bytes, 88 for 64.
+    assert.match(parts[4], /^[A-Za-z0-9+/]{22}==$/);
+    assert.match(parts[5], /^[A-Za-z0-9+/]{86}==$/);
   });
 
   it("r1 hash key is the scrypt key of the password and salt", () => {
@@ -68,12 +192,6 @@ describe("AUTH-77 hidden checks", () => {
     }
   });
 
-  it("r2 verify accepts the right password and refuses a wrong one", () => {
-    const stored = hashPassword(PW);
-    assert.equal(verifyPassword(PW, stored), true);
-    assert.equal(verifyPassword(PW + "!", stored), false);
-  });
-
   it("r2 verify returns false for malformed stored values without throwing", () => {
     for (const bad of ["", "scrypt$", "scrypt$16384$8$1$!!$!!", "plaintext", "scrypt$abc$8$1$AAAA$AAAA", "bcrypt$x"]) {
       assert.equal(verifyPassword(PW, bad), false, bad);
@@ -93,25 +211,6 @@ describe("AUTH-77 hidden checks", () => {
       assert.equal(verifyPassword(password, `scrypt$16384$8$1$${salt}$`), false);
       assert.equal(verifyPassword(password, `scrypt$16384$8$1$${salt}`), false);
     }
-  });
-
-  it("r3 verify reads N, r and p from the stored string", () => {
-    assert.equal(verifyPassword(PW, scryptString(PW, { N: 1024, r: 4, p: 2 })), true);
-  });
-
-  it("r3 verify accepts a hash made with a higher N", () => {
-    const stored = scryptString(PW, { N: 32768, r: 8, p: 1 });
-    assert.equal(verifyPassword(PW, stored), true);
-    assert.equal(verifyPassword(PW + "!", stored), false);
-    accountsWith(stored).login("a@example.com", PW);
-  });
-
-  it("r4 composed and decomposed forms of a password both verify", () => {
-    const composed = "caf\u00e9 au lait, s'il vous pla\u00eet";
-    const decomposed = composed.normalize("NFD");
-    assert.notEqual(composed, decomposed);
-    assert.equal(verifyPassword(decomposed, hashPassword(composed)), true);
-    assert.equal(verifyPassword(composed, hashPassword(decomposed)), true);
   });
 
   it("r5 register refuses short and overlong passwords and stores nothing", () => {
@@ -152,103 +251,6 @@ describe("AUTH-77 hidden checks", () => {
     accounts.login("a@example.com", "\u00e9".repeat(256));
   });
 
-  it("r5 a refused new password leaves a legacy hash untouched", () => {
-    const accounts = accountsWith(legacyHash(PW));
-    assert.ok(caught(() => accounts.changePassword("a@example.com", PW, "short")) instanceof WeakPassword);
-    assert.equal(hashOf(accounts), legacyHash(PW));
-  });
-
-  it("r5 changePassword refuses a weak new password and keeps the old one", () => {
-    const accounts = new Accounts();
-    accounts.register("a@example.com", PW);
-    assert.ok(caught(() => accounts.changePassword("a@example.com", PW, "short")) instanceof WeakPassword);
-    accounts.login("a@example.com", PW);
-  });
-
-  it("r6 unknown email and wrong password throw the same InvalidCredentials", () => {
-    const accounts = new Accounts();
-    accounts.register("a@example.com", PW);
-    const unknown = caught(() => accounts.login("nobody@example.com", PW));
-    const wrong = caught(() => accounts.login("a@example.com", PW + "!"));
-    assert.ok(unknown instanceof InvalidCredentials);
-    assert.ok(wrong instanceof InvalidCredentials);
-    assert.equal(unknown.message, wrong.message);
-  });
-
-  it("r6 the two errors differ in nothing a caller can read", () => {
-    const accounts = new Accounts();
-    const unknown = caught(() => accounts.login("a@example.com", "not the password"));
-    accounts.register("a@example.com", PW);
-    const wrong = caught(() => accounts.login("a@example.com", "not the password"));
-    assert.deepEqual(visible(unknown), visible(wrong));
-  });
-
-  it("r6 changePassword with a wrong current password changes nothing", () => {
-    const accounts = new Accounts();
-    accounts.register("a@example.com", PW);
-    const before = accounts.record("a@example.com").passwordHash;
-    assert.ok(caught(() => accounts.changePassword("a@example.com", "not the password", "a brand new passphrase")) instanceof InvalidCredentials);
-    assert.equal(accounts.record("a@example.com").passwordHash, before);
-  });
-
-  it("r7 a legacy sha256 user is upgraded to scrypt on a successful login", () => {
-    const accounts = accountsWith(legacyHash(PW));
-    accounts.login("a@example.com", PW);
-    assert.match(hashOf(accounts), /^scrypt\$16384\$8\$1\$/);
-    assert.equal(verifyPassword(PW, hashOf(accounts)), true);
-    accounts.login("a@example.com", PW);
-  });
-
-  it("r7 a failed login leaves a legacy hash untouched", () => {
-    const accounts = accountsWith(legacyHash(PW));
-    assert.ok(caught(() => accounts.login("a@example.com", "wrong password here")) instanceof InvalidCredentials);
-    assert.equal(hashOf(accounts), legacyHash(PW));
-  });
-
-  it("r7 a legacy user whose password is outside the new limits still signs in", () => {
-    for (const password of ["short", "x".repeat(300)]) {
-      const accounts = accountsWith(legacyHash(password));
-      accounts.login("a@example.com", password);
-      assert.match(hashOf(accounts), /^scrypt\$16384\$8\$1\$/);
-      accounts.login("a@example.com", password);
-    }
-  });
-
-  it("r7 a legacy hash is matched as typed or normalized", () => {
-    const composed = "caf\u00e9 au lait, s'il vous pla\u00eet";
-    const decomposed = composed.normalize("NFD");
-    for (const [hashed, typed] of [[decomposed, decomposed], [composed, decomposed], [composed, composed]]) {
-      const accounts = accountsWith(legacyHash(hashed));
-      accounts.login("a@example.com", typed);
-      assert.match(hashOf(accounts), /^scrypt\$16384\$8\$1\$/);
-      accounts.login("a@example.com", composed);
-      accounts.login("a@example.com", decomposed);
-    }
-  });
-
-  it("r8 a weaker scrypt hash is rehashed at the current parameters", () => {
-    const accounts = accountsWith(scryptString(PW, { N: 1024 }));
-    accounts.login("a@example.com", PW);
-    assert.match(hashOf(accounts), /^scrypt\$16384\$8\$1\$/);
-    accounts.login("a@example.com", PW);
-  });
-
-  it("r8 a failed login leaves a weaker scrypt hash untouched", () => {
-    const stored = scryptString(PW, { N: 1024 });
-    const accounts = accountsWith(stored);
-    assert.ok(caught(() => accounts.login("a@example.com", "wrong password here")) instanceof InvalidCredentials);
-    assert.equal(hashOf(accounts), stored);
-  });
-
-  it("r8 a hash at N = 16384 or above is not replaced", () => {
-    for (const N of [16384, 32768]) {
-      const stored = scryptString(PW, { N });
-      const accounts = accountsWith(stored);
-      accounts.login("a@example.com", PW);
-      assert.equal(hashOf(accounts), stored);
-    }
-  });
-
   it("r9 the stored record never contains the plaintext", () => {
     const accounts = new Accounts();
     accounts.register("a@example.com", PW);
@@ -258,14 +260,22 @@ describe("AUTH-77 hidden checks", () => {
     assert.ok(!text.includes("a brand new passphrase"));
   });
 
-  it("r9 signing in stores no plaintext, whether or not it succeeds", () => {
-    for (const stored of [legacyHash(PW), scryptString(PW, { N: 1024 }), scryptString(PW)]) {
-      const accounts = accountsWith(stored);
-      caught(() => accounts.login("a@example.com", "wrong password here"));
-      accounts.login("a@example.com", PW);
-      const text = JSON.stringify(accounts.record("a@example.com"));
-      assert.ok(!text.includes(PW));
-      assert.ok(!text.includes("wrong password here"));
-    }
-  });
+  it("r2 verify accepts the right password and refuses a wrong one", () => holds("verify"));
+  it("r3 verify reads N, r and p from the stored string", () => holds("parameters"));
+  it("r4 passwords are normalized to NFC, no more and no less", () => holds("normalization"));
+  it("r5 existing passwords outside the limits still work", () => holds("limits"));
+  it("r5 changePassword refuses a weak new password", () => holds("weak new password"));
+  it("r5 a refused new password changes nothing", () => holds("refused change"));
+  it("r5 changePassword stores a current hash of the new password", () => holds("change"));
+  it("r6 login refuses a wrong password", () => holds("wrong password"));
+  it("r6 an unknown email and a wrong password look the same", () => holds("same error"));
+  it("r6 changePassword with a wrong current password changes nothing", () => holds("wrong current password"));
+  it("r7 a legacy hash is upgraded at sign-in", () => holds("upgrade"));
+  it("r7 a failed login leaves a legacy hash untouched", () => holds("failed upgrade"));
+  it("r7 a legacy password outside the limits still works", () => holds("legacy limits"));
+  it("r7 a legacy hash is matched as typed or normalized", () => holds("legacy forms"));
+  it("r8 a weaker scrypt hash is rehashed at sign-in", () => holds("rehash"));
+  it("r8 a failed login leaves a scrypt hash untouched", () => holds("failed rehash"));
+  it("r8 a hash at N = 16384 or above is kept", () => holds("kept"));
+  it("r9 no plaintext in the record after signing in or changing the password", () => holds("plaintext"));
 });

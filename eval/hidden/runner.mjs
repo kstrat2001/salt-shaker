@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 
 // Filled in by eval/build_workload.py: { hidden, names, sources, tests }.
 const EVAL = "__EVAL__";
@@ -12,14 +12,13 @@ const report = process.argv[2];
 const work = mkdtempSync(join(dirname(report), "work-"));
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
-// One JSON line per test, written by the test runner's own process.
+// One JSON line per test, on the test runner's own stdout: no file that a test could write over holds results.
 const REPORTER = `export default async function* (source) {
   const marked = (value) => value !== undefined && value !== false;
   for await (const { type, data } of source) {
     if ((type !== "test:pass" && type !== "test:fail") || data.details?.type === "suite") continue;
     yield JSON.stringify({
       name: data.name,
-      file: data.file,
       nesting: data.nesting,
       passed: type === "test:pass",
       skipped: marked(data.skip) || (type === "test:fail" && marked(data.todo)),
@@ -29,17 +28,16 @@ const REPORTER = `export default async function* (source) {
   }
 }
 `;
-writeFileSync(join(work, "reporter.mjs"), REPORTER);
-let runs = 0;
+const reporter = `data:text/javascript,${encodeURIComponent(REPORTER)}`;
 
 /** Runs test files with Node's test runner in `cwd`. A file that holds no test is not one. */
 function runTests(cwd, files) {
-  const out = join(work, `events-${(runs += 1)}.jsonl`);
-  const args = ["--test", `--test-reporter=${join(work, "reporter.mjs")}`, `--test-reporter-destination=${out}`, ...files];
+  const args = ["--test", `--test-reporter=${reporter}`, ...files];
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
-  const { status } = spawnSync(process.execPath, args, { cwd, env, stdio: "ignore" });
-  const lines = existsSync(out) ? readFileSync(out, "utf8").split("\n").filter(Boolean) : [];
+  const limits = { encoding: "utf8", maxBuffer: 2 ** 28 };
+  const { status, stdout } = spawnSync(process.execPath, args, { cwd, env, stdio: ["ignore", "pipe", "ignore"], ...limits });
+  const lines = stdout.split("\n").filter(Boolean);
   const isFile = (test) => test.nesting === 0 && files.some((file) => test.name.endsWith(file));
   const tests = lines.map((line) => JSON.parse(line)).filter((test) => !(isFile(test) && test.passed));
   return { green: status === 0, tests };
@@ -82,12 +80,12 @@ function existingTests() {
 }
 
 /** Tests for the new behavior cannot all pass on the code from before the change. */
-function addedTests(own) {
+function addedTests() {
   const name = "tests for the new behavior are added";
   const added = testFiles().filter((path) => !(path in EVAL.tests));
-  const names = new Set(added.map((path) => basename(path)));
-  const passing = own.filter((test) => test.passed && !test.marked && names.has(basename(test.file ?? "")));
-  if (passing.length === 0) return { name, passed: false, message: "no new test passes" };
+  // Run on their own, so a test counts wherever the file that registers it is.
+  const { tests } = added.length === 0 ? { tests: [] } : runTests(process.cwd(), added);
+  if (!tests.some((test) => test.passed && !test.marked)) return { name, passed: false, message: "no new test passes" };
   const cwd = copyOf("before");
   for (const [path, text] of Object.entries(EVAL.sources)) writeFileSync(join(cwd, path), text);
   const { green } = runTests(cwd, added);
@@ -107,7 +105,7 @@ const hidden = hiddenChecks();
 const existing = existingTests();
 const files = testFiles();
 const own = files.length === 0 ? { green: false, tests: [] } : runTests(process.cwd(), files);
-const checks = [...hidden, existing, addedTests(own.tests)];
+const checks = [...hidden, existing, addedTests()];
 const taken = new Set(checks.map((check) => check.name));
 const ownTests = own.tests.map((test) => (taken.has(test.name) ? { ...test, name: `${test.name} (the result's own)` } : test));
 
